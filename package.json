@@ -1,0 +1,16 @@
+{
+  "name": "shera-callbot",
+  "version": "0.1.0",
+  "description": "Hindi/Hinglish AI call-answering bot for forwarded calls (Twilio + Exotel)",
+  "type": "commonjs",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "author": "Bhavishya Rajput"
+}
