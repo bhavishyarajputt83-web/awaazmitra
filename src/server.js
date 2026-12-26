@@ -1,13 +1,31 @@
-// Shera CallBot — webhook server (no dependencies, Node >= 18).
-// Twilio Voice: POST /twilio/voice  then /twilio/respond
-// Exotel passthru/applet: POST /exotel/voice (returns JSON/text for applet flow)
+// AwaazMitra — webhook server (no dependencies, Node >= 18).
+//
+// Endpoints:
+// - POST /twilio/voice, /twilio/respond   Twilio TwiML Say+Gather (speech)
+// - GET|POST /exotel/voice                Exotel Passthru JSON (sirf greeting
+//                                         type flow ke liye; baat-cheet nahi)
+// - GET|POST /exotel/voicebot             Exotel ExoML: <Say> + <Record> loop.
+//                                         Caller ki recording RecordingUrl se
+//                                         aati hai, transcribe hokar brain
+//                                         (LLM ya rules) jawab deta hai,
+//                                         phir agla <Say>+<Record>. Yahi
+//                                         bolne + sunne wala raasta hai.
+// - GET /exotel/voicebot/resolver         Voicebot applet (AgentStream WSS)
+//                                         ke liye dynamic URL resolver:
+//                                         { url: "wss://..." } deta hai jab
+//                                         VOICEBOT_WSS_URL env set ho.
+// - GET /health
 const http = require('http');
+const persona = require('../persona.json');
 const { newSession, reply } = require('./brain');
 const { sayGather, sayHangup } = require('./twiml');
+const { sayRecord, playRecord, sayGatherDtmf, sayHangupExoml } = require('./exoml');
+const { transcribeRecording, transcribeConfigured } = require('./transcribe');
 const { saveSummary } = require('./summary');
 
 const sessions = new Map();
 const PORT = process.env.PORT || 3000;
+const SESSION_TTL_MS = Number(process.env.SESSION_TTL_MS || 15 * 60 * 1000);
 
 function readBody(req) {
   return new Promise(resolve => {
@@ -20,50 +38,133 @@ function readBody(req) {
   });
 }
 const send = (res, code, type, body) => { res.writeHead(code, { 'Content-Type': type }); res.end(body); };
+const sendXml = (res, body) => send(res, 200, 'text/xml', body);
 
-async function handleTurn(callId, from, speech) {
+function getSession(callId, from) {
+  const now = Date.now();
+  for (const [id, s] of sessions) if (now - (s.lastSeenAt || now) > SESSION_TTL_MS) sessions.delete(id);
   let s = sessions.get(callId);
   if (!s) { s = newSession(callId, from); sessions.set(callId, s); }
-  const r = await reply(s, speech || '');
-  if (r.action === 'hangup' || s.stage === 'closing' && r.action !== 'escalate' && speech) {
-    // one closing turn then hang up next time; fraud hangs up immediately
+  s.lastSeenAt = now;
+  if (from && s.from === 'unknown') s.from = from;
+  return s;
+}
+
+async function handleTurn(callId, from, speech) {
+  const s = getSession(callId, from);
+  return reply(s, speech || '');
+}
+
+async function finishSession(session) {
+  try { await saveSummary(session); } catch (e) { console.error('summary failed:', e.message); }
+  sessions.delete(session.callId);
+}
+
+function dtmfToText(digit) {
+  return { '1': 'Brand promotion collaboration ke liye call kiya hai',
+           '2': 'Bahut urgent kaam hai',
+           '3': 'Message chhodna hai' }[digit] || '';
+}
+
+async function handleExotelVoicebot(req, res, url) {
+  const p = req.method === 'POST' ? await readBody(req) : Object.fromEntries(url.searchParams);
+  const callId = p.CallSid || p.call_sid || p.CallUUID || 'ex-' + Date.now();
+  const from = p.CallFrom || p.From || p.from;
+  const session = getSession(callId, from);
+  const isFirstHit = session.turns.length === 0 && !p.RecordingUrl && !p.DigitsPressed && !p.SpeechResult && !p.speech && !p.text;
+
+  if (isFirstHit) {
+    session.stage = 'askName';
+    session.turns.push({ who: 'bot', text: persona.greetingHi || persona.greeting });
+    if (process.env.GREETING_AUDIO_URL) {
+      return sendXml(res, playRecord(process.env.GREETING_AUDIO_URL, persona.greetingHi));
+    }
+    if (!transcribeConfigured() && process.env.EXOTEL_DTMF_FALLBACK !== 'false') {
+      return sendXml(res, sayGatherDtmf(persona.dtmfMenu));
+    }
+    return sendXml(res, sayRecord(persona.greetingHi || persona.greeting));
   }
-  return r;
+
+  let speech = p.SpeechResult || p.speech || p.text || '';
+  if (!speech && p.DigitsPressed) speech = dtmfToText(String(p.DigitsPressed).trim());
+  if (!speech && p.RecordingUrl) {
+    try { speech = (await transcribeRecording(p.RecordingUrl)) || ''; }
+    catch (e) { console.error('transcribe failed:', e.message); speech = ''; }
+    if (speech) session.recordingUrl = p.RecordingUrl;
+  }
+
+  if (!speech) {
+    session.retries = (session.retries || 0) + 1;
+    if (session.retries <= 2 && transcribeConfigured()) {
+      return sendXml(res, sayRecord(persona.retryReply));
+    }
+    session.work = session.work || '(caller ka message record hua, transcription nahi hua)';
+    if (p.RecordingUrl) session.recordingUrl = p.RecordingUrl;
+    await finishSession(session);
+    return sendXml(res, sayHangupExoml(persona.closing));
+  }
+  session.retries = 0;
+
+  const r = await reply(session, speech);
+  if (r.action === 'hangup' || session.stage === 'closing') {
+    await finishSession(session);
+    return sendXml(res, sayHangupExoml(r.reply));
+  }
+  return sendXml(res, sayRecord(r.reply));
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
-    if (url.pathname === '/health') return send(res, 200, 'application/json', JSON.stringify({ ok: true, service: 'shera-callbot' }));
+    if (url.pathname === '/health') {
+      return send(res, 200, 'application/json', JSON.stringify({
+        ok: true, service: 'awaazmitra',
+        llm: Boolean(process.env.OPENAI_API_KEY),
+        transcription: transcribeConfigured(),
+        voicebotWss: Boolean(process.env.VOICEBOT_WSS_URL)
+      }));
+    }
     if (url.pathname === '/twilio/voice' && req.method === 'POST') {
       const p = await readBody(req);
       const r = await handleTurn(p.CallSid || 'tw-' + Date.now(), p.From, '');
-      return send(res, 200, 'text/xml', sayGather(r.reply, '/twilio/respond'));
+      return sendXml(res, sayGather(r.reply, '/twilio/respond'));
     }
     if (url.pathname === '/twilio/respond' && req.method === 'POST') {
       const p = await readBody(req);
       const r = await handleTurn(p.CallSid, p.From, p.SpeechResult || '');
-      if (r.action === 'hangup') { await saveSummary(r.session); sessions.delete(p.CallSid); return send(res, 200, 'text/xml', sayHangup(r.reply)); }
-      if (r.session.stage === 'closing') { await saveSummary(r.session); sessions.delete(p.CallSid); return send(res, 200, 'text/xml', sayHangup(r.reply)); }
-      return send(res, 200, 'text/xml', sayGather(r.reply, '/twilio/respond'));
+      if (r.action === 'hangup' || r.session.stage === 'closing') {
+        await finishSession(r.session);
+        return sendXml(res, sayHangup(r.reply));
+      }
+      return sendXml(res, sayGather(r.reply, '/twilio/respond'));
+    }
+    if (url.pathname === '/exotel/voicebot/resolver') {
+      if (!process.env.VOICEBOT_WSS_URL) {
+        return send(res, 501, 'application/json', JSON.stringify({
+          error: 'VOICEBOT_WSS_URL set nahi hai. Voicebot applet ko bidirectional WebSocket (AgentStream) bot chahiye; ExoML turn-based raaste ke liye /exotel/voicebot use karo.'
+        }));
+      }
+      return send(res, 200, 'application/json', JSON.stringify({ url: process.env.VOICEBOT_WSS_URL }));
+    }
+    if (url.pathname === '/exotel/voicebot') {
+      return handleExotelVoicebot(req, res, url);
     }
     if (url.pathname === '/exotel/voice') {
-      // Exotel passthru/applet style: query/body params CallSid, From, speech/text.
       const p = req.method === 'POST' ? await readBody(req) : Object.fromEntries(url.searchParams);
-      const r = await handleTurn(p.CallSid || p.call_sid || 'ex-' + Date.now(), p.From || p.from, p.SpeechResult || p.speech || p.text || '');
-      if (r.action === 'hangup' || r.session.stage === 'closing') { await saveSummary(r.session); sessions.delete(r.session.callId); }
+      const r = await handleTurn(p.CallSid || p.call_sid || 'ex-' + Date.now(), p.CallFrom || p.From || p.from, p.SpeechResult || p.speech || p.text || '');
+      if (r.action === 'hangup' || r.session.stage === 'closing') await finishSession(r.session);
       return send(res, 200, 'application/json', JSON.stringify({
         say: r.reply, language: 'hi-IN', action: r.action,
         gather: r.action !== 'hangup' && r.session.stage !== 'closing',
-        next: '/exotel/voice'
+        next: '/exotel/voicebot'
       }));
     }
     return send(res, 404, 'text/plain', 'not found');
   } catch (e) {
     console.error(e);
-    return send(res, 500, 'text/xml', sayHangup('Maaf kijiye, kuch takneeki dikkat hai. Kripya baad mein call karein.'));
+    return sendXml(res, sayHangupExoml('माफ़ कीजिए, कुछ तकनीकी दिक्कत है। कृपया बाद में कॉल करें।'));
   }
 });
 
-if (require.main === module) server.listen(PORT, () => console.log('Shera CallBot listening on :' + PORT));
+if (require.main === module) server.listen(PORT, () => console.log('AwaazMitra listening on :' + PORT));
 module.exports = server;
