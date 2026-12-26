@@ -10,10 +10,13 @@
 //                                         (LLM ya rules) jawab deta hai,
 //                                         phir agla <Say>+<Record>. Yahi
 //                                         bolne + sunne wala raasta hai.
-// - GET /exotel/voicebot/resolver         Voicebot applet (AgentStream WSS)
-//                                         ke liye dynamic URL resolver:
-//                                         { url: "wss://..." } deta hai jab
-//                                         VOICEBOT_WSS_URL env set ho.
+// - GET /exotel/voicebot/resolver         Voicebot applet ke liye dynamic
+//                                         resolver: apne WSS bot ka URL deta hai.
+// - WSS /exotel/voicebot/ws               AgentStream bidirectional bot:
+//                                         caller ki PCM awaaz sunta hai (VAD +
+//                                         self-hosted STT, bina paid key),
+//                                         rule brain jawab deta hai, TTS ya
+//                                         prerecorded audio wapas bajta hai.
 // - GET /health
 const http = require('http');
 const persona = require('./persona');
@@ -22,6 +25,9 @@ const { sayGather, sayHangup } = require('./twiml');
 const { sayRecord, playRecord, sayGatherDtmf, sayHangupExoml } = require('./exoml');
 const { transcribeRecording, transcribeConfigured } = require('./transcribe');
 const { saveSummary } = require('./summary');
+const { handleUpgrade } = require('./ws');
+const { VoicebotSession } = require('./voicebot');
+const speech = require('./speech');
 
 const sessions = new Map();
 const PORT = process.env.PORT || 3000;
@@ -121,7 +127,8 @@ const server = http.createServer(async (req, res) => {
         ok: true, service: 'awaazmitra',
         llm: Boolean(process.env.OPENAI_API_KEY),
         transcription: transcribeConfigured(),
-        voicebotWss: Boolean(process.env.VOICEBOT_WSS_URL)
+        voicebotWss: true, stt: speech.sttConfigured(), tts: speech.ttsConfigured(),
+        greetingAudio: Boolean(process.env.GREETING_AUDIO_URL)
       }));
     }
     if (url.pathname === '/twilio/voice' && req.method === 'POST') {
@@ -139,12 +146,15 @@ const server = http.createServer(async (req, res) => {
       return sendXml(res, sayGather(r.reply, '/twilio/respond'));
     }
     if (url.pathname === '/exotel/voicebot/resolver') {
-      if (!process.env.VOICEBOT_WSS_URL) {
-        return send(res, 501, 'application/json', JSON.stringify({
-          error: 'VOICEBOT_WSS_URL set nahi hai. Voicebot applet ko bidirectional WebSocket (AgentStream) bot chahiye; ExoML turn-based raaste ke liye /exotel/voicebot use karo.'
-        }));
+      // Apna hi WSS bot: PUBLIC_BASE_URL ya request host se banao.
+      // VOICEBOT_WSS_URL set ho to wahi (alag bot server) use hota hai.
+      if (process.env.VOICEBOT_WSS_URL) {
+        return send(res, 200, 'application/json', JSON.stringify({ url: process.env.VOICEBOT_WSS_URL }));
       }
-      return send(res, 200, 'application/json', JSON.stringify({ url: process.env.VOICEBOT_WSS_URL }));
+      const base = (process.env.PUBLIC_BASE_URL || ('https://' + req.headers.host)).replace(/\/$/, '');
+      const wss = base.replace(/^http/, 'ws') + '/exotel/voicebot/ws?sample-rate=' +
+        (process.env.VOICEBOT_SAMPLE_RATE || '16000');
+      return send(res, 200, 'application/json', JSON.stringify({ url: wss }));
     }
     if (url.pathname === '/exotel/voicebot') {
       return handleExotelVoicebot(req, res, url);
@@ -164,6 +174,13 @@ const server = http.createServer(async (req, res) => {
     console.error(e);
     return sendXml(res, sayHangupExoml('माफ़ कीजिए, कुछ तकनीकी दिक्कत है। कृपया बाद में कॉल करें।'));
   }
+});
+
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname !== '/exotel/voicebot/ws') { socket.destroy(); return; }
+  const ws = handleUpgrade(req, socket, head);
+  if (ws) new VoicebotSession(ws);
 });
 
 if (require.main === module) server.listen(PORT, () => console.log('AwaazMitra listening on :' + PORT));
