@@ -1,4 +1,4 @@
-# Shera CallBot 🦁📞
+# AwaazMitra
 
 **Hindi/Hinglish AI call-answering bot** — jo call aap nahi uthate, wo AI uthata hai,
 caller se naam + kaam poochhta hai, aur summary aapko bhej deta hai.
