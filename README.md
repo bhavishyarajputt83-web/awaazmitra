@@ -2,7 +2,7 @@
 
 **Hindi/Hinglish AI call-answering bot** — jo call aap nahi uthate, wo AI uthata hai,
 caller se naam + kaam poochhta hai, aur summary aapko bhej deta hai.
-Built for **Bhavishya Rajput (SHERA_KA_SYSTEM)**, open source for everyone.
+Built for **Bhavishya Rajput**, open source for everyone.
 
 > English: A self-hosted AI receptionist for forwarded calls. Twilio Voice + Exotel
 > (India) webhooks, Hindi speech, rule-based brain with optional LLM upgrade.
