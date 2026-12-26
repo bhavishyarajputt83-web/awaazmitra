@@ -1,5 +1,5 @@
 // Conversation brain: rule-based Hindi/Hinglish fallback + optional LLM.
-const persona = require('../persona.json');
+const persona = require('./persona');
 
 const FRAUD = /\b(otp|bank|account|pin|cvv|password|kyc|aadhaar|aadhar|debit|credit card|upi pin|verification code)\b/i;
 const PROMOTION = /\b(promotion|collab|collaboration|sponsor|sponsorship|brand|advertis|paid|rate|price|charge|youtube|instagram promotion)\b/i;

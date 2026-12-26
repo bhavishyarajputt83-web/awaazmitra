@@ -16,7 +16,7 @@
 //                                         VOICEBOT_WSS_URL env set ho.
 // - GET /health
 const http = require('http');
-const persona = require('../persona.json');
+const persona = require('./persona');
 const { newSession, reply } = require('./brain');
 const { sayGather, sayHangup } = require('./twiml');
 const { sayRecord, playRecord, sayGatherDtmf, sayHangupExoml } = require('./exoml');

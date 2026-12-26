@@ -10,7 +10,7 @@
 //   WebSocket (AgentStream, wss://) kholta hai — wo HTTP/ExoML nahi hai.
 //   Uske liye /exotel/voicebot/resolver endpoint WSS URL deta hai
 //   (VOICEBOT_WSS_URL env), aur realtime bot alag WSS server maangta hai.
-const persona = require('../persona.json');
+const persona = require('./persona');
 const { esc } = require('./twiml');
 
 const voice = () => process.env.EXOTEL_VOICE || persona.exotelVoice || 'woman';
@@ -20,8 +20,10 @@ const actionUrl = (path) => {
   return base ? base + path : path;
 };
 
-function sayTag(text) {
-  return `<Say voice="${esc(voice())}" language="${esc(language())}">${esc(text)}</Say>`;
+function sayTag(text, fallback = persona.greetingHi) {
+  const safe = (typeof text === 'string' && text.trim() && text.trim() !== 'undefined')
+    ? text : fallback;
+  return `<Say voice="${esc(voice())}" language="${esc(language())}">${esc(safe)}</Say>`;
 }
 
 // Bolta hai, phir caller ki baat record karta hai (sunne ka ExoML tareeka).
@@ -55,7 +57,7 @@ function playRecord(audioUrl, fallbackText, actionPath = '/exotel/voicebot') {
 function sayGatherDtmf(text, actionPath = '/exotel/voicebot') {
   return `<?xml version="1.0" encoding="UTF-8"?><Response>` +
     `<Gather numDigits="1" timeout="8" action="${esc(actionUrl(actionPath))}" method="POST">` +
-    sayTag(text) +
+    sayTag(text, persona.dtmfMenu) +
     `</Gather>` +
     sayTag(persona.noInputReply || 'Koi jawab nahi mila. Namaste.') +
     `<Hangup/></Response>`;

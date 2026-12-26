@@ -1,6 +1,7 @@
 // TwiML generation for Twilio Voice (Say + Gather speech, Hindi).
-const persona = require('../persona.json');
-const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const persona = require('./persona');
+// null/undefined kabhi literal "undefined" bankar na bole.
+const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 function sayGather(text, actionUrl) {
   return `<?xml version="1.0" encoding="UTF-8"?><Response>` +
